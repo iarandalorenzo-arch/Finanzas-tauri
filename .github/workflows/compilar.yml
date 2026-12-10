@@ -144,8 +144,10 @@ jobs:
               s = '\n'.join(lines) + '\n'
           signing = '    signingConfigs.getByName("debug") {\n        storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")\n        storePassword = "android"\n        keyAlias = "androiddebugkey"\n        keyPassword = "android"\n    }\n'
           assert s.count('    buildTypes {') == 1
-          s = s.replace('    buildTypes {', signing + '    buildTypes {')
-          p.write_text(s.replace(marker, marker+'\n            applicationIdSuffix = ".pruebas"\n            signingConfig = signingConfigs.getByName("debug")'))
+          # Configurar primero el unico bloque debug del tipo de compilacion.
+          s = s.replace(marker, marker+'\n            applicationIdSuffix = ".pruebas"\n            signingConfig = signingConfigs.getByName("debug")', 1)
+          s = s.replace('    buildTypes {', signing + '    buildTypes {', 1)
+          p.write_text(s)
           p=a/'src/main/res/values/strings.xml'
           import xml.etree.ElementTree as ET
           x=ET.parse(p)
