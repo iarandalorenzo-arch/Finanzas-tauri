@@ -126,13 +126,26 @@ jobs:
           cp "$RUNNER_TEMP/android-original/app/proguard-rules.pro" "$A/app/" 2>/dev/null || test ! -f "$RUNNER_TEMP/android-original/app/proguard-rules.pro"
           chmod +x "$A/gradlew"
           python - <<'PY'
+          import os, json
           from pathlib import Path
           a=Path('src-tauri/gen/android/app')
           p=a/'build.gradle.kts'
           s=p.read_text()
           marker='getByName("debug") {'
           assert s.count(marker)==1
-          p.write_text(s.replace(marker, marker+'\n            applicationIdSuffix = ".pruebas"'))
+          version = json.loads(Path('src-tauri/tauri.conf.json').read_text())
+          assert version['version'] == os.environ['APP_VERSION']
+          # Gradle recibe la versión completa, incluido el sufijo alpha de Finanzas.
+          for field, literal in [('versionName', json.dumps(version['version'])), ('versionCode', str(int(version['bundle']['android']['versionCode'])))]:
+              lines = s.splitlines()
+              hits = [i for i,line in enumerate(lines) if line.strip().startswith(field + ' = tauriProperties.getProperty(')]
+              assert len(hits) == 1, 'No se reconoce la definición Gradle de ' + field
+              lines[hits[0]] = '        ' + field + ' = ' + literal
+              s = '\n'.join(lines) + '\n'
+          signing = '    signingConfigs.getByName("debug") {\n        storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")\n        storePassword = "android"\n        keyAlias = "androiddebugkey"\n        keyPassword = "android"\n    }\n'
+          assert s.count('    buildTypes {') == 1
+          s = s.replace('    buildTypes {', signing + '    buildTypes {')
+          p.write_text(s.replace(marker, marker+'\n            applicationIdSuffix = ".pruebas"\n            signingConfig = signingConfigs.getByName("debug")'))
           p=a/'src/main/res/values/strings.xml'
           import xml.etree.ElementTree as ET
           x=ET.parse(p)
@@ -142,18 +155,57 @@ jobs:
           x.write(p,encoding='utf-8',xml_declaration=True)
           PY
           npx --no-install tauri android build --debug --apk --target aarch64
-          mapfile -t apks < <(find "$A/app/build/outputs/apk" -type f -name '*.apk')
-          [[ ${#apks[@]} -eq 1 ]]
+      - name: Verificar certificado, identidad y biblioteca ARM64 de la APK
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          dir=src-tauri/gen/android/app/build/outputs/apk
+          mapfile -t apks < <(find "$dir" -type f -name '*.apk')
+          [[ ${#apks[@]} -eq 1 ]] || fail "Se esperaba una APK en $dir. Encontradas: ${#apks[@]}."
           apk="${apks[0]}"
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
-          # Comparar la firma real con el certificado que hemos importado.
-          expected=$(keytool -exportcert -alias androiddebugkey -keystore ~/.android/debug.keystore -storepass android | sha256sum | cut -d' ' -f1)
-          grep -Fiq "certificate SHA-256 digest: $expected" "$RUNNER_TEMP/cert.txt"
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/metadata.txt"
-          grep -F "package: name='com.ivan.finanzas.tauri.r0.pruebas'" "$RUNNER_TEMP/metadata.txt" | grep -F "versionName='$APP_VERSION'"
-          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries.txt"
-          grep -Fxq 'lib/arm64-v8a/libfinanzas_tauri_lib.so' "$RUNNER_TEMP/entries.txt"
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt" || fail 'apksigner no ha podido validar la firma.'
+          keytool -exportcert -alias androiddebugkey -keystore "$HOME/.android/debug.keystore" -storepass android > "$RUNNER_TEMP/esperado.der"
+          expected=$(sha256sum "$RUNNER_TEMP/esperado.der" | cut -d' ' -f1)
+          actual=$(sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*//p' "$RUNNER_TEMP/cert.txt" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')
+          [[ "$actual" == "$expected" ]] || fail "Certificado SHA-256 esperado $expected; obtenido ${actual:-ilegible}."
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/metadata.txt" || fail 'aapt no ha podido leer el manifiesto.'
+          python - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          cfg = json.loads(Path('src-tauri/tauri.conf.json').read_text())
+          text = (Path(os.environ['RUNNER_TEMP'])/'metadata.txt').read_text()
+          line = next((v for v in text.splitlines() if v.startswith('package:')), '')
+          print('Manifiesto APK:', line, flush=True)
+          fields = dict(re.findall(r"(\w+)='([^']*)'", line))
+          for k,v in {'name':cfg['identifier']+'.pruebas','versionName':os.environ['APP_VERSION'],'versionCode':str(cfg['bundle']['android']['versionCode'])}.items():
+              if fields.get(k) != v:
+                  sys.exit(f"::error::{k}: esperado {v}, obtenido {fields.get(k)}")
+          PY
+          python - "$apk" <<'PY'
+          import re, sys, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              libs = [n for n in z.namelist() if n.startswith('lib/arm64-v8a/') and n.endswith('.so')]
+              print('Bibliotecas ARM64:', libs, flush=True)
+              sources = Path('src-tauri/gen/android/app/src/main/java')
+              targets = {'libfinanzas_tauri_lib.so'}
+              for p in sources.rglob('*'):
+                  if p.suffix in ('.kt','.java'):
+                      for name in re.findall(r'System\.loadLibrary\(\s*"([\w-]+)"\s*\)', p.read_text()):
+                          if name in ('app','finanzas_tauri_lib'):
+                              targets.add('lib'+name+'.so')
+              for n in libs:
+                  if n.split('/')[-1] in targets:
+                      with z.open(n) as f:
+                          h=f.read(20)
+                      if h[:6]==b"\x7fELF\x02\x01" and h[18:20]==b"\xb7\x00":
+                          break
+              else:
+                  sys.exit('::error::Biblioteca nativa de la app ARM64 ausente o incompatible. Esperadas: '+str(sorted(targets)))
+          PY
           mkdir -p out
           cp "$apk" "out/Finanzas-Pruebas-$APP_VERSION-arm64.apk"
       - uses: actions/upload-artifact@v4
