@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: android
-        options: [android, windows, ambos, preparar-firma]
+        options: [android, android-ligero, windows, ambos, preparar-firma]
 permissions:
   contents: read
 
@@ -113,6 +113,8 @@ jobs:
       - name: Adaptar el proyecto Android al runner y compilar
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          TAREA: ${{ inputs.tarea }}
         run: |
           set -euo pipefail
           # Conservar fuentes y personalizaciones. Regenerar el pegamento dependiente del host.
@@ -131,6 +133,10 @@ jobs:
           a=Path('src-tauri/gen/android/app')
           p=a/'build.gradle.kts'
           s=p.read_text()
+          if os.environ.get('TAREA') == 'android-ligero':
+              import re
+              # Gradle podrá quitar símbolos de diagnóstico de las bibliotecas nativas.
+              s = re.sub(r'jniLibs\.keepDebugSymbols\.add\("[^"]+"\)', '', s)
           marker='getByName("debug") {'
           assert s.count(marker)==1
           version = json.loads(Path('src-tauri/tauri.conf.json').read_text())
@@ -156,6 +162,11 @@ jobs:
                   el.text='Finanzas Pruebas'
           x.write(p,encoding='utf-8',xml_declaration=True)
           PY
+          if [[ "$TAREA" == android-ligero ]]; then
+            export CARGO_PROFILE_DEV_DEBUG=0
+            export CARGO_PROFILE_DEV_STRIP=symbols
+            export CARGO_PROFILE_DEV_OPT_LEVEL=s
+          fi
           npx --no-install tauri android build --debug --apk --target aarch64
       - name: Verificar certificado, identidad y biblioteca ARM64 de la APK
         if: runner.os == 'Linux'
@@ -209,7 +220,19 @@ jobs:
                   sys.exit('::error::Biblioteca nativa de la app ARM64 ausente o incompatible. Esperadas: '+str(sorted(targets)))
           PY
           mkdir -p out
-          cp "$apk" "out/Finanzas-Pruebas-$APP_VERSION-arm64.apk"
+          python - "$apk" <<'PY'
+          import os, sys, zipfile
+          from pathlib import Path
+          apk = Path(sys.argv[1])
+          with zipfile.ZipFile(apk) as z:
+              entries = sorted(z.infolist(), key=lambda e: e.compress_size, reverse=True)
+          lines = [f"### APK Android · {apk.stat().st_size/1_000_000:.2f} MB", "",
+                   "| Archivo | Dentro de la APK (MB) | Extraído (MB) |", "|---|---:|---:|"]
+          lines += [f"| {e.filename} | {e.compress_size/1_000_000:.2f} | {e.file_size/1_000_000:.2f} |" for e in entries[:12]]
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              print(*lines, sep='\n', file=summary)
+          PY
+          cp "$apk" "out/Finanzas-Pruebas-$APP_VERSION-arm64-${{ inputs.tarea }}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: Finanzas-${{ runner.os == 'Linux' && 'Android' || 'Windows' }}-${{ env.APP_VERSION }}-${{ github.run_number }}
