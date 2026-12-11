@@ -6,7 +6,7 @@ on:
         description: Qué quieres generar
         type: choice
         required: true
-        default: android
+        default: android-ligero
         options: [android, android-ligero, windows, ambos, preparar-firma]
 permissions:
   contents: read
@@ -47,22 +47,35 @@ jobs:
         runner: ${{ fromJSON(inputs.tarea == 'ambos' && '["ubuntu-24.04","windows-2022"]' || inputs.tarea == 'windows' && '["windows-2022"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
+    env:
+      TAREA: ${{ inputs.tarea == 'ambos' && 'android-ligero' || inputs.tarea }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Recuperar fuentes del commit seleccionado
+        shell: bash
+        run: python -m zipfile -e fuentes.zip .
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Recuperar fuentes del commit seleccionado
-        shell: bash
-        run: |
-          python -m zipfile -e fuentes.zip .
-          node -e "require('fs').appendFileSync(process.env.GITHUB_ENV,'APP_VERSION='+require('./package.json').version+'\n')"
-      - name: Comprobar la base y preparar frontend
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Caché de dependencias Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-deps-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-deps-${{ runner.os }}-
+      - name: Comprobar versión y preparar frontend
         shell: bash
         run: |
           set -eu
+          npm run release:check
+          node -e "require('fs').appendFileSync(process.env.GITHUB_ENV,'APP_VERSION='+require('./release.json').version+'\n')"
           npm ci
           npm run frontend:prepare
           npm run qa
@@ -86,6 +99,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Caché de dependencias Gradle
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-deps-${{ runner.os }}-${{ hashFiles('src-tauri/gen/android/**/build.gradle.kts', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-deps-${{ runner.os }}-
       - name: Preparar certificado de pruebas
         if: runner.os == 'Linux'
         shell: bash
@@ -113,8 +135,6 @@ jobs:
       - name: Adaptar el proyecto Android al runner y compilar
         if: runner.os == 'Linux'
         shell: bash
-        env:
-          TAREA: ${{ inputs.tarea }}
         run: |
           set -euo pipefail
           # Conservar fuentes y personalizaciones. Regenerar el pegamento dependiente del host.
@@ -167,7 +187,7 @@ jobs:
             export CARGO_PROFILE_DEV_STRIP=symbols
             export CARGO_PROFILE_DEV_OPT_LEVEL=s
           fi
-          npx --no-install tauri android build --debug --apk --target aarch64
+          bash tools/ci_retry.sh "$RUNNER_TEMP/android-build" npx --no-install tauri android build --debug --apk --target aarch64
       - name: Verificar certificado, identidad y biblioteca ARM64 de la APK
         if: runner.os == 'Linux'
         shell: bash
@@ -232,7 +252,10 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
               print(*lines, sep='\n', file=summary)
           PY
-          cp "$apk" "out/Finanzas-Pruebas-$APP_VERSION-arm64-${{ inputs.tarea }}.apk"
+          cp "$apk" "out/Finanzas-Pruebas-$APP_VERSION-arm64-$TAREA.apk"
+      - name: Validar artefactos y generar manifiesto de compilación
+        shell: bash
+        run: python tools/ci_artifacts.py "${{ runner.os }}" "$TAREA"
       - uses: actions/upload-artifact@v4
         with:
           name: Finanzas-${{ runner.os == 'Linux' && 'Android' || 'Windows' }}-${{ env.APP_VERSION }}-${{ github.run_number }}
