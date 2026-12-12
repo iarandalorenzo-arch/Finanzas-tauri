@@ -262,3 +262,43 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+  pruebas-interfaz:
+    name: Pruebas visuales · ${{ matrix.perfil }}
+    if: inputs.tarea != 'preparar-firma'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.tarea == 'ambos' && '[{"runner":"windows-2022","perfil":"windows"},{"runner":"ubuntu-24.04","perfil":"android"}]' || inputs.tarea == 'windows' && '[{"runner":"windows-2022","perfil":"windows"}]' || '[{"runner":"ubuntu-24.04","perfil":"android"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Preparar fuentes del commit seleccionado
+        shell: bash
+        run: |
+          set -eu
+          python -m zipfile -e fuentes.zip .
+          npm run frontend:prepare
+          node qa/verify_r11b_b6_7_experience.mjs
+      - name: Ejecutar navegador con datos de prueba
+        shell: bash
+        run: |
+          set -eu
+          python -m pip install playwright==1.55.0
+          python qa/verify_r11b_b6_7_browser.py --profile "${{ matrix.perfil }}" --install-browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pruebas-B6.7-${{ matrix.perfil }}-${{ github.run_number }}
+          path: qa-ui-results/
+          if-no-files-found: ignore
+          retention-days: 14
