@@ -308,10 +308,11 @@ jobs:
           set -eu
           python -m pip install playwright==1.55.0
           python qa/verify_r11b_b6_7_browser.py --profile "${{ matrix.perfil }}" --install-browser
+          python qa/verify_visual_system.py --profile "${{ matrix.perfil }}" --output qa-ui-results/visual
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pruebas-B7.7-${{ matrix.perfil }}-${{ github.run_number }}
+          name: Pruebas-B7.7.1-${{ matrix.perfil }}-${{ github.run_number }}
           path: qa-ui-results/
           if-no-files-found: ignore
           retention-days: 14
