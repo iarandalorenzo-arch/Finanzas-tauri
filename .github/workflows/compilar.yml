@@ -300,6 +300,8 @@ jobs:
           node qa/verify_r11b_b7_3_automation.mjs
           node qa/verify_r11b_b7_4_agenda.mjs
           node qa/verify_r11b_b7_5_reports.mjs
+          node qa/verify_r11b_b7_6_investments.mjs
+          node qa/verify_r11b_b7_7_setup.mjs
       - name: Ejecutar navegador con datos de prueba
         shell: bash
         run: |
@@ -309,7 +311,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Pruebas-B7.5-${{ matrix.perfil }}-${{ github.run_number }}
+          name: Pruebas-B7.7-${{ matrix.perfil }}-${{ github.run_number }}
           path: qa-ui-results/
           if-no-files-found: ignore
           retention-days: 14
